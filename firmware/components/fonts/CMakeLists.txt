@@ -1,0 +1,10 @@
+idf_component_register(
+    SRCS
+        "fonts.c"
+        "font_mono_5x7.c"
+        "font_mono_8x8uk.c"
+        "font_dejavu_sans_16_4bpp.c"
+        "font_dejavu_sans_bold_24_4bpp.c"
+    INCLUDE_DIRS
+        "."
+)

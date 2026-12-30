@@ -1,0 +1,113 @@
+menu "Ctrl Project Configuration"
+
+    menu "Devices Connection Configuration"
+
+        menu "SD Card Connection Configuration"
+
+            choice APP_SDCARD_HOST_CHOICE
+                prompt "SD Cards SPI Host"
+                default APP_SDCARD_HOST_SPI2
+                config APP_SDCARD_HOST_SPI2
+                    bool "SPI2_HOST"
+                config APP_SDCARD_HOST_SPI3
+                    bool "SPI3_HOST"
+            endchoice
+
+            config APP_SDCARD_HOST
+                int
+                default 1 if APP_SDCARD_HOST_SPI2
+                default 2 if APP_SDCARD_HOST_SPI3
+                default 1
+
+            config APP_SDCARD_MISO_PIN
+                int "SD Cards DO (MISO) Pin"
+                default 13
+
+            config APP_SDCARD_MOSI_PIN
+                int "SD Cards DI (MOSI) Pin"
+                default 11
+
+            config APP_SDCARD_SCLK_PIN
+                int "SD Cards SCLK Pin"
+                default 12
+
+            config APP_SDCARD_CS1_PIN
+                int "SD Card 1 CS Pin"
+                default 10
+
+            config APP_SDCARD_CS2_PIN
+                int "SD Card 2 CS Pin"
+                default 14
+
+        endmenu
+
+        menu "LCD ILI9341 Connection Configuration"
+
+            choice APP_LCD_HOST_CHOICE
+                prompt "LCD SPI Host"
+                default APP_LCD_HOST_SPI3
+                config APP_LCD_HOST_SPI2
+                    bool "SPI2_HOST"
+                config APP_LCD_HOST_SPI3
+                    bool "SPI3_HOST"
+            endchoice
+
+            config APP_LCD_HOST
+                int
+                default 1 if APP_LCD_HOST_SPI2
+                default 2 if APP_LCD_HOST_SPI3
+                default 2
+
+            config APP_LCD_MISO_PIN
+                int "MISO Pin"
+                default 17
+
+            config APP_LCD_MOSI_PIN
+                int "LCD MOSI Pin"
+                default 18
+
+            config APP_LCD_SCLK_PIN
+                int "LCD SCLK Pin"
+                default 16
+
+            config APP_LCD_CS_PIN
+                int "LCD CS Pin"
+                default 15
+
+            config APP_LCD_DC_PIN
+                int "LCD DC Pin"
+                default 5
+
+            config APP_LCD_RST_PIN
+                int "LCD RST Pin"
+                default 4
+
+            config APP_LCD_LED_PIN
+                int "LCD LED Pin"
+                default 6
+
+            config APP_TOUCH_IRQ_PIN
+                int "Touch IRQ Pin"
+                default 3
+
+            config APP_TOUCH_CS_PIN
+                int "Touch CS Pin"
+                default 7
+
+        endmenu
+
+        menu "RTC DS1307 Connection Configuration"
+
+            config APP_RTC_SDA_PIN
+                int "RTC SDA Pin"
+                default 8
+
+            config APP_RTC_SCL_PIN
+                int "RTC SCL Pin"
+                default 9
+
+        endmenu
+
+    endmenu
+
+endmenu

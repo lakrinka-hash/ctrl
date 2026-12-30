@@ -1,0 +1,56 @@
+{
+  "folders": [
+    {
+      "name": "🛠️ Firmware (ESP-IDF)",
+      "path": "firmware"
+    },
+    {
+      "name": "📂 Docs",
+      "path": "docs"
+    },
+    {
+      "name": "⚙️ Project Root (Other Files)",
+      "path": "."
+    }
+  ],
+  "extensions": {
+    "recommendations": [
+    
+      // --- SYSTEM AND SERVICE ---
+      "MS-CEINTL.vscode-language-pack-ru",
+      
+      // --- FIRMWARE (C++ / ESP-IDF) ---
+      "espressif.esp-idf-extension",
+      "llvm-vs-code-extensions.clangd"
+    ]
+  },
+  "settings": {
+    "files.exclude": {
+      "**/firmware": true,
+      "**/docs": true,
+      "**/.git": true
+    },
+
+    // --- ESP-IDF Settings ---
+    "idf.buildPath": "${workspaceFolder:🛠️ Firmware (ESP-IDF)}/build",
+    "idf.currentSetup": "/home/termit/.espressif/v6.0.2/esp-idf",
+    "idf.port": "/dev/ttyACM0",
+    "idf.extensionActivationMode": "always",
+    "idf.flashType": "JTAG",
+    "idf.openOcdConfigs": [
+      "board/esp32s3-builtin.cfg"
+    ],
+    "idf.customExtraVars": {
+      "IDF_TARGET": "esp32s3"
+    },
+
+    // --- IntelliSense и Clangd ---
+    "C_Cpp.intelliSenseEngine": "disabled",
+    "clangd.path": "/home/termit/.espressif/tools/esp-clang/esp-20.1.1_20250829/esp-clang/bin/clangd",
+    "clangd.arguments": [
+      "--background-index",
+      "--query-driver=**",
+      "--clang-tidy"
+    ]
+  }
+}

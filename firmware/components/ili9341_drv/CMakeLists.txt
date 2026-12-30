@@ -1,0 +1,11 @@
+idf_component_register(
+    SRCS
+        "ili9341_drv.c"
+    INCLUDE_DIRS
+        "."
+    REQUIRES
+        esp_driver_gpio
+        esp_driver_spi
+        spi_bus
+        esp_hw_support
+)
