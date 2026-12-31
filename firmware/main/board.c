@@ -162,25 +162,11 @@ esp_err_t board_fill_sd_cfg(const board_t *board, uint8_t slot, sdcard_t *sd)
 
     switch (slot) {
         case 1:
-            *sd = (sdcard_t) {
-                .label = "SD1",
-                .host = board->sdcard_bus->host,
-                .cs_pin = CONFIG_APP_SDCARD_CS1_PIN,
-                .mount_point = "/sd1",
-                .max_freq_khz = 20000,
-                .max_files = 4,
-            };
-            return ESP_OK;
+            return sdcard_init(sd, "SD1", board->sdcard_bus->host,
+                               CONFIG_APP_SDCARD_CS1_PIN, "/sd1", 20000, 5);
         case 2:
-            *sd = (sdcard_t) {
-                .label = "SD2",
-                .host = board->sdcard_bus->host,
-                .cs_pin = CONFIG_APP_SDCARD_CS2_PIN,
-                .mount_point = "/sd2",
-                .max_freq_khz = 20000,
-                .max_files = 4,
-            };
-            return ESP_OK;
+            return sdcard_init(sd, "SD2", board->sdcard_bus->host,
+                               CONFIG_APP_SDCARD_CS2_PIN, "/sd2", 20000, 5);
         default:
             return ESP_ERR_INVALID_ARG;
     }

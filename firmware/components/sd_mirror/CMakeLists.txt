@@ -1,0 +1,9 @@
+idf_component_register(
+    SRCS
+        "sd_mirror.c"
+    INCLUDE_DIRS
+        "."
+    REQUIRES
+        sdcard
+        freertos
+)

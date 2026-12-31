@@ -13,8 +13,8 @@ idf_component_register(
         esp_driver_i2c
         spi_bus
         ili9341_drv
-        fonts
         gfx
         sdcard
+        sd_mirror
         rtc_ds1307
 )

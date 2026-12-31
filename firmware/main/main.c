@@ -3,6 +3,7 @@
  * @brief System orchestrator — brings up display first, then logs peripheral boot to LCD and UART
  */
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -11,22 +12,153 @@
 #include "esp_log.h"
 
 #include "board.h"
-#include "fonts.h"
 #include "gfx.h"
 #include "gfx_console.h"
 #include "ili9341_drv.h"
 #include "rtc_ds1307.h"
+#include "sd_mirror.h"
 #include "sdcard.h"
 
 static const char *TAG = "app_main";
 
 static board_t s_board;
-static sdcard_t s_sd1;
+static sd_mirror_t s_mirror;
 static rtc_ds1307_t s_rtc;
 static ili9341_t s_lcd;
 static gfx_t s_gfx;
 static gfx_console_t s_con;
 static bool s_con_ready = false;
+
+static const char *mirror_slot_name(int8_t slot)
+{
+    return (slot == 0) ? "SD1" : (slot == 1) ? "SD2" : "SD?";
+}
+
+static void format_short_path(const char *path, char *out, size_t out_sz)
+{
+    if (!out || out_sz == 0) {
+        return;
+    }
+    if (!path || path[0] == '\0') {
+        out[0] = '\0';
+        return;
+    }
+    size_t len = strlen(path);
+    if (len < out_sz) {
+        memcpy(out, path, len + 1);
+        return;
+    }
+    if (out_sz <= 4) {
+        out[0] = '\0';
+        return;
+    }
+    size_t tail = out_sz - 4;
+    out[0] = '.';
+    out[1] = '.';
+    out[2] = '.';
+    memcpy(out + 3, path + (len - tail), tail);
+    out[out_sz - 1] = '\0';
+}
+
+/* Lock-safe progress callback: never call sd_mirror_*() from inside here. */
+static void mirror_progress_cb(const sd_mirror_event_t *evt, void *ctx)
+{
+    (void)ctx;
+    if (!evt) {
+        return;
+    }
+
+    char short_path[24];
+    switch (evt->type) {
+        case SD_MIRROR_EVT_MISMATCH:
+            ESP_LOGW(TAG, "Mirror mismatch: %s (seq=%" PRIu64 ") != %s (seq=%" PRIu64 ")",
+                     mirror_slot_name(evt->src_slot), evt->src_seq,
+                     mirror_slot_name(evt->dst_slot), evt->dst_seq);
+            if (s_con_ready) {
+                gfx_console_write_line(&s_con, RGB565_YELLOW,
+                                       "[WN] MISMATCH %s(%" PRIu64 ") != %s(%" PRIu64 ")",
+                                       mirror_slot_name(evt->src_slot), evt->src_seq,
+                                       mirror_slot_name(evt->dst_slot), evt->dst_seq);
+            }
+            break;
+
+        case SD_MIRROR_EVT_SYNC_START:
+            ESP_LOGI(TAG, "Syncing %s -> %s (%u file(s))...",
+                     mirror_slot_name(evt->src_slot),
+                     mirror_slot_name(evt->dst_slot),
+                     (unsigned)evt->total);
+            if (s_con_ready) {
+                gfx_console_write_line(&s_con, RGB565_CYAN,
+                                       "[..] Sync %s -> %s (%u files)...",
+                                       mirror_slot_name(evt->src_slot),
+                                       mirror_slot_name(evt->dst_slot),
+                                       (unsigned)evt->total);
+            }
+            break;
+
+        case SD_MIRROR_EVT_SYNC_FILE:
+            format_short_path(evt->path, short_path, sizeof(short_path));
+            ESP_LOGI(TAG, "  [%u/%u] %s",
+                     (unsigned)evt->current, (unsigned)evt->total,
+                     evt->path ? evt->path : "");
+            if (s_con_ready) {
+                gfx_console_write_line(&s_con, RGB565_SILVER,
+                                       "[..] [%u/%u] %s",
+                                       (unsigned)evt->current, (unsigned)evt->total,
+                                       short_path);
+            }
+            break;
+
+        case SD_MIRROR_EVT_SYNC_DONE:
+            ESP_LOGI(TAG, "Mirror sync done (%u file(s), seq=%" PRIu64 ")",
+                     (unsigned)evt->total, evt->src_seq);
+            if (s_con_ready) {
+                gfx_console_write_line(&s_con, RGB565_GREEN,
+                                       "[OK] SYNCED (%u files, seq=%" PRIu64 ")",
+                                       (unsigned)evt->total, evt->src_seq);
+            }
+            break;
+
+        case SD_MIRROR_EVT_RESCAN_START:
+            ESP_LOGI(TAG, "Rescanning %s...", mirror_slot_name(evt->src_slot));
+            if (s_con_ready) {
+                gfx_console_write_line(&s_con, RGB565_CYAN,
+                                       "[..] Rescan %s...",
+                                       mirror_slot_name(evt->src_slot));
+            }
+            break;
+
+        case SD_MIRROR_EVT_RESCAN_DONE:
+            ESP_LOGI(TAG, "Rescan %s done: %u file(s), seq=%" PRIu64,
+                     mirror_slot_name(evt->src_slot),
+                     (unsigned)evt->total, evt->src_seq);
+            if (s_con_ready) {
+                gfx_console_write_line(&s_con, RGB565_GREEN,
+                                       "[OK] Rescan %s: %u (seq=%" PRIu64 ")",
+                                       mirror_slot_name(evt->src_slot),
+                                       (unsigned)evt->total, evt->src_seq);
+            }
+            break;
+
+        default:
+            break;
+    }
+}
+
+static void mirror_status_cb(const sd_mirror_status_t *st, void *ctx)
+{
+    (void)ctx;
+    if (!st) {
+        return;
+    }
+    ESP_LOGW(TAG, "Storage mirror -> %s (SD1=%s[%s] SD2=%s[%s]): %s",
+             sd_mirror_health_str(st->health),
+             sd_mirror_slot_state_str(st->slots[0].state),
+             sd_mirror_role_str(st->slots[0].role),
+             sd_mirror_slot_state_str(st->slots[1].state),
+             sd_mirror_role_str(st->slots[1].role),
+             st->last_reason);
+}
 
 /* Adapter callbacks binding display-agnostic gfx layer to ILI9341 driver */
 static esp_err_t lcd_flush_cb(void *ctx,
@@ -116,26 +248,101 @@ static esp_err_t init_display(void)
     return ESP_OK;
 }
 
-static void init_storage(void)
+static sd_mirror_health_t init_storage(void)
 {
-    if (board_fill_sd_cfg(&s_board, 1, &s_sd1) == ESP_OK && sdcard_mount(&s_sd1) == ESP_OK) {
-        if (s_con_ready && s_sd1.card) {
-            unsigned mb = (unsigned)(((uint64_t)s_sd1.card->csd.capacity *
-                                      s_sd1.card->csd.sector_size) / (1024U * 1024U));
-            gfx_console_write_line(&s_con, RGB565_GREEN,
-                                   "[OK] SD1: %s %uMB @ %uMHz",
-                                   s_sd1.card->cid.name, mb,
-                                   (unsigned)(s_sd1.card->real_freq_khz / 1000U));
+    sdcard_t sd1, sd2;
+    if (board_fill_sd_cfg(&s_board, 1, &sd1) != ESP_OK ||
+        board_fill_sd_cfg(&s_board, 2, &sd2) != ESP_OK) {
+        if (s_con_ready) {
+            gfx_console_write_line(&s_con, RGB565_RED, "[ER] SD: bus unavailable");
         }
-        sdcard_print_info(&s_sd1);
-        sdcard_unmount(&s_sd1);
-    } else if (s_con_ready) {
-        gfx_console_write_line(&s_con, RGB565_RED, "[ER] SD1: mount failed");
+        return SD_MIRROR_CRITICAL;
     }
 
-    if (s_con_ready) {
-        gfx_console_write_line(&s_con, RGB565_GRAY, "[--] SD2: disabled (empty)");
+    sd_mirror_cfg_t mcfg = {
+        .verify_after_write = true,
+        .retry_interval_ms = 10000,
+        .status_cb = mirror_status_cb,
+        .progress_cb = mirror_progress_cb,
+        .user_ctx = NULL,
+    };
+    if (sd_mirror_init(&s_mirror, &sd1, &sd2, &mcfg) != ESP_OK) {
+        if (s_con_ready) {
+            gfx_console_write_line(&s_con, RGB565_RED, "[ER] SD mirror init failed");
+        }
+        return SD_MIRROR_CRITICAL;
     }
+
+    esp_err_t mret = sd_mirror_mount(&s_mirror);
+    sd_mirror_health_t health = SD_MIRROR_CRITICAL;
+    sd_mirror_status_t st;
+    if (sd_mirror_get_status(&s_mirror, &st) == ESP_OK) {
+        health = st.health;
+        if (s_con_ready) {
+            if (st.health == SD_MIRROR_OK && st.primary_slot >= 0) {
+                const sd_slot_status_t *p = &st.slots[st.primary_slot];
+                gfx_console_write_line(&s_con, RGB565_GREEN,
+                                       "[OK] MIRROR: OK (seq=%" PRIu64 ", %u files)",
+                                       p->seq, (unsigned)p->file_count);
+            } else if (st.health == SD_MIRROR_DEGRADED) {
+                gfx_console_write_line(&s_con, RGB565_YELLOW,
+                                       "[WN] MIRROR: DEGRADED (SD1=%s SD2=%s)",
+                                       sd_mirror_slot_state_str(st.slots[0].state),
+                                       sd_mirror_slot_state_str(st.slots[1].state));
+            } else {
+                gfx_console_write_line(&s_con, RGB565_RED,
+                                       "[ER] MIRROR: CRITICAL (no SD card)");
+            }
+
+            for (int i = 0; i < (int)SD_MIRROR_SLOTS; ++i) {
+                const sd_slot_status_t *sl = &st.slots[i];
+                if (sl->state == SD_SLOT_HEALTHY || sl->state == SD_SLOT_DEGRADED) {
+                    gfx_console_write_line(&s_con, RGB565_SILVER,
+                                           "  %s [%s]: %u/%uMB free",
+                                           sl->label,
+                                           sd_mirror_role_str(sl->role),
+                                           (unsigned)sl->free_mb,
+                                           (unsigned)sl->total_mb);
+                } else if (sl->state == SD_SLOT_OFFLINE) {
+                    gfx_console_write_line(&s_con, RGB565_GRAY,
+                                           "  %s [OFFLINE]: missing",
+                                           sl->label);
+                } else {
+                    gfx_console_write_line(&s_con, RGB565_RED,
+                                           "  %s [FAULT]: %s",
+                                           sl->label,
+                                           esp_err_to_name(sl->last_err));
+                }
+            }
+        }
+    }
+
+    if (mret == ESP_OK) {
+        // Quick non-destructive write -> CRC verify -> read -> remove check
+        static const char payload[] = "ctrl_project mirror check";
+        char rbuf[64] = { 0 };
+        size_t rlen = 0;
+        if (sd_mirror_write_file(&s_mirror, "_self_test.tmp", payload, sizeof(payload)) == ESP_OK &&
+            sd_mirror_read_file(&s_mirror, "_self_test.tmp", rbuf, sizeof(rbuf), &rlen) == ESP_OK &&
+            rlen == sizeof(payload) &&
+            memcmp(rbuf, payload, sizeof(payload)) == 0) {
+            ESP_LOGI(TAG, "Mirror self-test OK (CRC32 verified)");
+            if (s_con_ready) {
+                gfx_console_write_line(&s_con, RGB565_GREEN, "[OK] SD R/W + CRC32 verified");
+            }
+        } else {
+            ESP_LOGE(TAG, "Mirror self-test FAILED");
+            if (s_con_ready) {
+                gfx_console_write_line(&s_con, RGB565_RED, "[ER] SD R/W self-test failed");
+            }
+        }
+        (void)sd_mirror_remove_file(&s_mirror, "_self_test.tmp");
+        if (sd_mirror_get_status(&s_mirror, &st) == ESP_OK) {
+            health = st.health;
+        }
+    }
+
+    return health;
 }
 
 static void init_rtc(void)
@@ -190,74 +397,25 @@ static void init_rtc(void)
     }
 }
 
-static void draw_font_demo(void)
-{
-    if (!s_con_ready) {
-        return;
-    }
-
-    const uint16_t demo_y = 128; // Even row -> 64-byte aligned on 240 px width
-    const uint16_t demo_h = (uint16_t)(s_gfx.height - demo_y);
-    const uint16_t panel_bg = 0x10A2; // Dark slate blue-gray to highlight 4-bpp edges
-
-    esp_err_t err = gfx_wait_done(&s_gfx);
-    if (err != ESP_OK) {
-        return;
-    }
-
-    uint16_t *buf = gfx_get_draw_buf(&s_gfx);
-    gfx_fill_rect(&s_gfx, buf, 4, demo_y + 2, s_gfx.width - 8, demo_h - 6, panel_bg);
-
-    // 1. Legacy 1-bpp 8x8uk mono font
-    gfx_draw_text_font(&s_gfx, buf, &font_5x7, 10, demo_y + 10, "1bpp 8x8uk:", RGB565_GRAY, panel_bg, 1);
-    gfx_draw_text_font(&s_gfx, buf, &font_8x8uk, 10, demo_y + 22, "0123 ABC gjpq", RGB565_YELLOW, panel_bg, 1);
-
-    // 2. Proportional 4-bpp font (ASCII + Cyrillic)
-    const int base1 = demo_y + 66;
-    gfx_draw_text_font(&s_gfx, buf, &font_5x7, 10, demo_y + 38, "4bpp 16px:", RGB565_GRAY, panel_bg, 1);
-    gfx_draw_text_baseline(&s_gfx, buf, &font_dejavu_sans_16_4bpp,
-                           10, base1, "Agjpqy°± Привет!", RGB565_WHITE, RGB565_WHITE, 1);
-
-    // 3. Cyrillic descenders (Д, д, р, у)
-    const int base2 = demo_y + 92;
-    gfx_draw_text_baseline(&s_gfx, buf, &font_dejavu_sans_16_4bpp,
-                           10, base2, "Дд ручф Щщ №7", RGB565_CYAN, RGB565_CYAN, 1);
-
-    // 4. Mixed font sizes aligned to the exact same baseline (24px bold + 16px regular)
-    const int base3 = demo_y + 130;
-    gfx_draw_text_font(&s_gfx, buf, &font_5x7, 10, demo_y + 100, "Mixed 24+16:", RGB565_GRAY, panel_bg, 1);
-    int next_x = gfx_draw_text_baseline(&s_gfx, buf, &font_dejavu_sans_bold_24_4bpp,
-                                        10, base3, "23.5°C", RGB565_WHITE, RGB565_WHITE, 1);
-    gfx_draw_text_baseline(&s_gfx, buf, &font_dejavu_sans_16_4bpp,
-                           next_x + 6, base3, "±0.2 OK", RGB565_GREEN, RGB565_GREEN, 1);
-
-    // 5. Transparent 4-bpp alpha blending over a colored bar
-    gfx_fill_rect(&s_gfx, buf, 10, demo_y + 148, s_gfx.width - 20, 28, 0x028C);
-    const char *label = "Сглаживание 4-bpp";
-    int lw = gfx_measure_text(&font_dejavu_sans_16_4bpp, label, 1);
-    int lx = (s_gfx.width - lw) / 2;
-    gfx_draw_text_font(&s_gfx, buf, &font_dejavu_sans_16_4bpp,
-                       lx, demo_y + 153, label, RGB565_YELLOW, RGB565_YELLOW, 1);
-
-    err = gfx_flush_rows(&s_gfx, buf, demo_y, demo_h);
-    if (err == ESP_OK) {
-        (void)gfx_wait_done(&s_gfx);
-    }
-}
-
 void app_main(void)
 {
     ESP_LOGI(TAG, "Starting system initialization...");
 
     board_init(&s_board);
     init_display();
-    init_storage();
+    sd_mirror_health_t mirror_health = init_storage();
     init_rtc();
 
     if (s_con_ready) {
         gfx_console_write_line(&s_con, RGB565_GRAY, "----------------------------------------");
-        gfx_console_write_line(&s_con, RGB565_GREEN, "[OK] System ready.");
-        draw_font_demo();
+        if (mirror_health == SD_MIRROR_OK) {
+            gfx_console_write_line(&s_con, RGB565_GREEN, "[OK] System ready.");
+        } else if (mirror_health == SD_MIRROR_DEGRADED) {
+            gfx_console_write_line(&s_con, RGB565_YELLOW, "[WN] System ready (mirror degraded).");
+        } else {
+            gfx_console_write_line(&s_con, RGB565_RED, "[ER] System ready (no SD card).");
+        }
     }
-    ESP_LOGI(TAG, "System initialization complete.");
+    ESP_LOGI(TAG, "System initialization complete (mirror=%s).",
+             sd_mirror_health_str(mirror_health));
 }
